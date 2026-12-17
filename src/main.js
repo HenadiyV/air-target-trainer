@@ -78,6 +78,11 @@ hud.innerHTML = `
     </div>
 
     <div class="hud-panel">
+      <span class="hud-label">УРОВЕНЬ</span>
+      <span id="level">1</span>
+    </div>
+
+    <div class="hud-panel">
       <span class="hud-label">ТОЧНОСТЬ</span>
       <span id="accuracy">0 / 0</span>
     </div>
@@ -117,6 +122,7 @@ document.body.appendChild(hud);
 const statusElement = document.getElementById('game-status');
 const scoreElement = document.getElementById('score');
 const accuracyElement = document.getElementById('accuracy');
+const levelElement = document.getElementById('level');
 const crosshairElement = document.getElementById('crosshair');
 
 const leftButton = document.getElementById('left-action');
@@ -243,75 +249,105 @@ ground.position.y = -25;
 
 scene.add(ground);
 
-// Создание летающего объекта
-const target = new THREE.Group();
+// ======================================
+// УРОВНИ СЛОЖНОСТИ
+// ======================================
 
-// Центральная часть
+const POINTS_PER_LEVEL = 500;
+const MAX_LEVEL = 10;
+
+let level = 1;
+
+function levelForScore(points) {
+  return Math.min(MAX_LEVEL, 1 + Math.floor(points / POINTS_PER_LEVEL));
+}
+
+// Уровень 1 — 2 мишени, с уровня 4 — 5 мишеней
+function targetCountForLevel(lvl) {
+  return Math.min(5, lvl + 1);
+}
+
+// ======================================
+// МИШЕНИ
+// ======================================
+
+// Общие геометрии и материалы для всех мишеней
 const bodyGeometry = new THREE.SphereGeometry(0.6, 16, 12);
-
-const bodyMaterial = new THREE.MeshStandardMaterial({
-  color: 0xff8800
-});
-
-const body = new THREE.Mesh(
-  bodyGeometry,
-  bodyMaterial
-);
-
-target.add(body);
-
-// Крылья
+const bodyMaterial = new THREE.MeshStandardMaterial({ color: 0xff8800 });
 const wingGeometry = new THREE.BoxGeometry(3, 0.12, 0.7);
-
-const wingMaterial = new THREE.MeshStandardMaterial({
-  color: 0x333333
-});
-
-const wings = new THREE.Mesh(
-  wingGeometry,
-  wingMaterial
-);
-
-target.add(wings);
-
-// Хвост
+const wingMaterial = new THREE.MeshStandardMaterial({ color: 0x333333 });
 const tailGeometry = new THREE.BoxGeometry(0.15, 0.7, 0.5);
 
-const tail = new THREE.Mesh(
-  tailGeometry,
-  wingMaterial
-);
+function createTarget() {
+  const target = new THREE.Group();
 
-tail.position.z = 0.8;
-target.add(tail);
+  target.add(new THREE.Mesh(bodyGeometry, bodyMaterial));
+  target.add(new THREE.Mesh(wingGeometry, wingMaterial));
 
-// Параметры полёта мишени: меняются при каждом появлении
-const flight = {
-  phase: 0,
-  speed: 0.5,
-  centerX: 0,
-  centerY: 3,
-  z: -35
-};
+  const tail = new THREE.Mesh(tailGeometry, wingMaterial);
+  tail.position.z = 0.8;
+  target.add(tail);
 
-// Мишень после попадания скрыта до этого момента (секунды)
-let respawnAt = 0;
+  // Параметры полёта: меняются при каждом появлении
+  target.userData.flight = {
+    phase: 0,
+    speed: 0.5,
+    centerX: 0,
+    centerY: 3,
+    z: -35,
+    startTime: 0
+  };
 
-target.position.set(0, 3, -35);
+  // Скрытая мишень ждёт этого момента (секунды)
+  target.userData.respawnAt = 0;
+  target.visible = false;
 
-scene.add(target);
+  scene.add(target);
+  return target;
+}
 
-function respawnTarget(time) {
+const targets = [];
+
+function respawnTarget(target, time) {
+  const flight = target.userData.flight;
+  // С каждым уровнем мишени быстрее и дальше
+  const speedBoost = 1 + (level - 1) * 0.15;
+  const extraDistance = (level - 1) * 4;
+
   flight.phase = Math.random() * Math.PI * 2;
-  flight.speed = 0.4 + Math.random() * 0.4;
+  flight.speed = (0.4 + Math.random() * 0.4) * speedBoost;
   flight.centerX = (Math.random() * 2 - 1) * 8;
   flight.centerY = 1 + Math.random() * 6;
-  flight.z = -(28 + Math.random() * 17);
+  flight.z = -(28 + extraDistance + Math.random() * 17);
 
   // Начинаем отсчёт траектории заново
   flight.startTime = time;
   target.visible = true;
 }
+
+function moveTarget(target, time) {
+  const flight = target.userData.flight;
+  const t = (time - flight.startTime) * flight.speed + flight.phase;
+
+  target.position.x = flight.centerX + Math.sin(t) * 12;
+  target.position.y = flight.centerY + Math.sin(t * 1.6) * 2;
+  target.position.z = flight.z;
+
+  // Покачивание крыльями
+  target.rotation.z = Math.cos(t) * 0.1;
+}
+
+// Добавляет мишени до нужного количества для уровня
+function syncTargetCount(time) {
+  while (targets.length < targetCountForLevel(level)) {
+    const target = createTarget();
+    // Новые мишени появляются с небольшим разбросом
+    target.userData.respawnAt = time + targets.length * 0.4;
+    targets.push(target);
+  }
+}
+
+syncTargetCount(0);
 
 // ======================================
 // СТРЕЛЬБА
@@ -334,18 +370,37 @@ function shoot() {
 
   raycaster.setFromCamera(screenCenter, camera);
 
-  const isHit =
-    target.visible &&
-    raycaster.ray.distanceToPoint(target.position) < HIT_RADIUS;
+  // Ближайшая к камере мишень на линии прицела
+  let hitTarget = null;
 
-  if (isHit) {
+  for (const target of targets) {
+    if (!target.visible) continue;
+    if (raycaster.ray.distanceToPoint(target.position) >= HIT_RADIUS) continue;
+
+    if (!hitTarget ||
+        target.position.distanceTo(camera.position) <
+        hitTarget.position.distanceTo(camera.position)) {
+      hitTarget = target;
+    }
+  }
+
+  if (hitTarget) {
     hits++;
     score += 100;
     statusElement.textContent = 'ПОПАДАНИЕ!';
 
-    spawnExplosion(target.position);
-    target.visible = false;
-    respawnAt = timer.getElapsed() + 1;
+    spawnExplosion(hitTarget.position);
+    hitTarget.visible = false;
+    hitTarget.userData.respawnAt = timer.getElapsed() + 1;
+
+    const newLevel = levelForScore(score);
+
+    if (newLevel !== level) {
+      level = newLevel;
+      levelElement.textContent = level;
+      statusElement.textContent = `УРОВЕНЬ ${level}!`;
+      syncTargetCount(timer.getElapsed());
+    }
   } else {
     statusElement.textContent = 'ПРОМАХ';
   }
@@ -425,20 +480,13 @@ function animate(timestamp) {
   const time = timer.getElapsed();
   const delta = timer.getDelta();
 
-  if (!target.visible && time >= respawnAt) {
-    respawnTarget(time);
-    statusElement.textContent = 'НОВАЯ ЦЕЛЬ';
+  for (const target of targets) {
+    if (!target.visible && time >= target.userData.respawnAt) {
+      respawnTarget(target, time);
+    }
+
+    if (target.visible) moveTarget(target, time);
   }
-
-  // Движение объекта
-  const t = (time - (flight.startTime ?? 0)) * flight.speed + flight.phase;
-
-  target.position.x = flight.centerX + Math.sin(t) * 12;
-  target.position.y = flight.centerY + Math.sin(t * 1.6) * 2;
-  target.position.z = flight.z;
-
-  // Поворот объекта
-  target.rotation.z = Math.cos(t) * 0.1;
 
   updateExplosions(delta);
 
