@@ -24,7 +24,8 @@ const maxPitch = THREE.MathUtils.degToRad(20);
 
 function aimCamera(yaw, pitch) {
   camera.rotation.y = THREE.MathUtils.clamp(yaw, -maxYaw, maxYaw);
-  camera.rotation.x = THREE.MathUtils.clamp(pitch, -maxPitch, maxPitch);
+  // Ниже горизонта прицел не опускается: целей там нет
+  camera.rotation.x = THREE.MathUtils.clamp(pitch, 0, maxPitch);
 }
 
 window.addEventListener('pointermove', (event) => {
@@ -37,7 +38,8 @@ window.addEventListener('pointermove', (event) => {
   const normalizedY =
     (event.clientY / window.innerHeight) * 2 - 1;
 
-  aimCamera(-normalizedX * maxYaw, -normalizedY * maxPitch);
+  // Низ экрана — горизонт, верх — максимальный подъём прицела
+  aimCamera(-normalizedX * maxYaw, (1 - normalizedY) / 2 * maxPitch);
 });
 
 // ======================================
