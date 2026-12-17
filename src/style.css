@@ -215,3 +215,20 @@ canvas {
     padding: 8px 10px;
   }
 }
+
+/* Вспышка прицела при выстреле */
+
+.crosshair.fire .crosshair-circle {
+  animation: crosshair-fire 0.15s ease-out;
+}
+
+@keyframes crosshair-fire {
+  from {
+    border-color: #ffdd55;
+    transform: scale(0.8);
+  }
+  to {
+    border-color: rgba(255,255,255,0.85);
+    transform: scale(1);
+  }
+}
