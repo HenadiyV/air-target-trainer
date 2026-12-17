@@ -51,6 +51,11 @@ window.addEventListener('pointermove', (event) => {
 // из-за них прицел перепрыгивал на другую половину экрана.
 let gyroEnabled = false;
 let lastMotionTime = null;
+// Повороты телефона копятся без ограничения, ограничивается только прицел.
+// Так прицел всегда соответствует положению телефона: если ушли за край,
+// он вернётся, только когда телефон вернётся обратно.
+let gyroYaw = 0;
+let gyroPitch = 0;
 
 function onDeviceMotion(event) {
   const rate = event.rotationRate;
@@ -80,10 +85,10 @@ function onDeviceMotion(event) {
   const yawRate = rate.beta * sin + rate.gamma * cos;
   const pitchRate = rate.beta * cos - rate.gamma * sin;
 
-  aimCamera(
-    camera.rotation.y + THREE.MathUtils.degToRad(yawRate) * dt,
-    camera.rotation.x + THREE.MathUtils.degToRad(pitchRate) * dt
-  );
+  gyroYaw += THREE.MathUtils.degToRad(yawRate) * dt;
+  gyroPitch += THREE.MathUtils.degToRad(pitchRate) * dt;
+
+  aimCamera(gyroYaw, gyroPitch);
 }
 
 async function enableGyro() {
@@ -202,6 +207,8 @@ const centerButton = document.getElementById('center-btn');
 
 // Прицел в центр: текущее положение телефона становится «прямо вперёд»
 centerButton.addEventListener('click', () => {
+  gyroYaw = 0;
+  gyroPitch = 0;
   aimCamera(0, 0);
 });
 
