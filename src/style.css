@@ -1,0 +1,217 @@
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #87ceeb;
+  font-family: Arial, sans-serif;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+canvas {
+  position: fixed;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+
+/* Основной интерфейс */
+
+#game-hud {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  pointer-events: none;
+  color: white;
+}
+
+/* Верхняя панель */
+
+.hud-top {
+  position: absolute;
+  top: max(15px, env(safe-area-inset-top));
+  left: 15px;
+  right: 15px;
+
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.hud-panel {
+  min-width: 115px;
+  padding: 10px 16px;
+
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+
+  background: rgba(0, 0, 0, 0.55);
+  border: 1px solid rgba(255,255,255,0.5);
+  border-radius: 8px;
+
+  font-size: 14px;
+  font-weight: bold;
+}
+
+.hud-label {
+  font-size: 10px;
+  color: #b9d9e8;
+  letter-spacing: 1px;
+}
+
+#fullscreen-btn {
+  width: 42px;
+  height: 42px;
+
+  margin-left: auto;
+
+  color: white;
+  font-size: 25px;
+
+  background: rgba(0,0,0,0.55);
+  border: 1px solid white;
+  border-radius: 8px;
+
+  pointer-events: auto;
+  touch-action: manipulation;
+}
+
+/* Прицельная сетка */
+
+.crosshair {
+  position: absolute;
+  width: 90px;
+  height: 90px;
+
+  left: 50%;
+  top: 50%;
+
+  transform: translate(-50%, -50%);
+}
+
+.crosshair-circle {
+  position: absolute;
+  inset: 5px;
+
+  border: 1px solid rgba(255,255,255,0.85);
+  border-radius: 50%;
+}
+
+.crosshair-horizontal {
+  position: absolute;
+  width: 100%;
+  height: 1px;
+
+  top: 50%;
+  background: white;
+}
+
+.crosshair-vertical {
+  position: absolute;
+  height: 100%;
+  width: 1px;
+
+  left: 50%;
+  background: white;
+}
+
+.crosshair-center {
+  position: absolute;
+  width: 5px;
+  height: 5px;
+
+  top: 50%;
+  left: 50%;
+
+  transform: translate(-50%, -50%);
+  background: #ff3333;
+  border-radius: 50%;
+}
+
+/* Боковые кнопки */
+
+.action-button {
+  position: absolute;
+  top: 50%;
+
+  width: 105px;
+  height: 105px;
+
+  transform: translateY(-50%);
+
+  border-radius: 50%;
+  border: 3px solid rgba(255,255,255,0.85);
+
+  background: rgba(15, 40, 60, 0.65);
+  color: white;
+
+  font-size: 12px;
+  font-weight: bold;
+  letter-spacing: 1px;
+
+  pointer-events: auto;
+  touch-action: none;
+
+  transition: background 0.1s, transform 0.1s;
+}
+
+.left-button {
+  left: max(20px, env(safe-area-inset-left));
+}
+
+.right-button {
+  right: max(20px, env(safe-area-inset-right));
+}
+
+.action-button.active {
+  background: rgba(0, 180, 100, 0.9);
+  transform: translateY(-50%) scale(0.92);
+}
+
+/* Нижняя панель */
+
+.hud-bottom {
+  position: absolute;
+  bottom: max(12px, env(safe-area-inset-bottom));
+
+  width: 100%;
+  text-align: center;
+
+  font-size: 11px;
+  letter-spacing: 3px;
+
+  color: rgba(255,255,255,0.8);
+}
+
+/* Планшеты и небольшие экраны */
+
+@media (max-width: 600px) {
+  .action-button {
+    width: 75px;
+    height: 75px;
+    font-size: 10px;
+  }
+
+  .crosshair {
+    width: 70px;
+    height: 70px;
+  }
+
+  .hud-panel {
+    min-width: 90px;
+    padding: 8px 10px;
+  }
+}
