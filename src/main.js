@@ -22,10 +22,21 @@ camera.rotation.order = 'YXZ';
 const maxYaw = THREE.MathUtils.degToRad(35);
 const maxPitch = THREE.MathUtils.degToRad(20);
 
+// Куда смотрит прицел; камера плавно догоняет его в animate(),
+// чтобы дрожание датчика не трясло картинку
+const aim = { yaw: 0, pitch: 0 };
+const AIM_SMOOTHING = 12; // чем больше, тем быстрее и менее плавно
+
 function aimCamera(yaw, pitch) {
-  camera.rotation.y = THREE.MathUtils.clamp(yaw, -maxYaw, maxYaw);
+  aim.yaw = THREE.MathUtils.clamp(yaw, -maxYaw, maxYaw);
   // Ниже горизонта прицел не опускается: целей там нет
-  camera.rotation.x = THREE.MathUtils.clamp(pitch, 0, maxPitch);
+  aim.pitch = THREE.MathUtils.clamp(pitch, 0, maxPitch);
+}
+
+function updateCameraAim(delta) {
+  const k = 1 - Math.exp(-AIM_SMOOTHING * delta);
+  camera.rotation.y += (aim.yaw - camera.rotation.y) * k;
+  camera.rotation.x += (aim.pitch - camera.rotation.x) * k;
 }
 
 window.addEventListener('pointermove', (event) => {
@@ -46,19 +57,24 @@ window.addEventListener('pointermove', (event) => {
 // ПРИЦЕЛИВАНИЕ ГИРОСКОПОМ (телефон)
 // ======================================
 
-// Ориентация телефона -> ориентация камеры
-// (та же формула, что в DeviceOrientationControls из three.js)
-const deviceEuler = new THREE.Euler();
-const deviceQuaternion = new THREE.Quaternion();
+// Ориентация телефона -> ориентация камеры.
+// R — поворот телефона относительно Земли (как в спецификации
+// DeviceOrientation), камера = C · R · Rz(-угол экрана), где C переводит
+// оси Земли (Z вверх) в оси three.js (Y вверх) и разворачивает взгляд
+// из задней стороны телефона.
+const deviceRotation = new THREE.Quaternion();
+const cameraQuaternion = new THREE.Quaternion();
 const aimEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 const screenTransform = new THREE.Quaternion();
 const zAxis = new THREE.Vector3(0, 0, 1);
-// Камера смотрит из задней стороны телефона, а не из его верхнего края
-const backCameraFix = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5));
+const earthToScene = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5));
+const orientationEuler = new THREE.Euler();
 
 // Положение телефона, которое считается «прямо вперёд» и «на горизонте»
 let gyroBase = null;
 let gyroEnabled = false;
+// Пришли данные от датчика-кватерниона: углы deviceorientation больше не нужны
+let sensorActive = false;
 
 function screenAngle() {
   return THREE.MathUtils.degToRad(
@@ -66,20 +82,13 @@ function screenAngle() {
   );
 }
 
-function onDeviceOrientation(event) {
-  // На ПК событие может прийти с пустыми значениями
-  if (event.alpha === null || event.beta === null) return;
+function aimFromDeviceRotation() {
+  cameraQuaternion
+    .copy(earthToScene)
+    .multiply(deviceRotation)
+    .multiply(screenTransform.setFromAxisAngle(zAxis, -screenAngle()));
 
-  const d = THREE.MathUtils.degToRad;
-
-  deviceEuler.set(d(event.beta), d(event.alpha), -d(event.gamma), 'YXZ');
-  deviceQuaternion.setFromEuler(deviceEuler);
-  deviceQuaternion.multiply(backCameraFix);
-  deviceQuaternion.multiply(
-    screenTransform.setFromAxisAngle(zAxis, -screenAngle())
-  );
-
-  aimEuler.setFromQuaternion(deviceQuaternion, 'YXZ');
+  aimEuler.setFromQuaternion(cameraQuaternion, 'YXZ');
 
   if (!gyroBase) {
     gyroBase = { yaw: aimEuler.y, pitch: aimEuler.x };
@@ -93,6 +102,45 @@ function onDeviceOrientation(event) {
   );
 
   aimCamera(yaw, aimEuler.x - gyroBase.pitch);
+}
+
+function onDeviceOrientation(event) {
+  // На ПК событие может прийти с пустыми значениями
+  if (sensorActive || event.alpha === null || event.beta === null) return;
+
+  const d = THREE.MathUtils.degToRad;
+
+  // R = Rz(alpha) · Rx(beta) · Ry(gamma)
+  orientationEuler.set(d(event.beta), d(event.gamma), d(event.alpha), 'ZXY');
+  deviceRotation.setFromEuler(orientationEuler);
+  aimFromDeviceRotation();
+}
+
+// Chrome на Android отдаёт поворот телефона сразу кватернионом.
+// В альбомном хвате углы alpha/beta/gamma у горизонта перескакивают на 180°,
+// а кватернион — нет, поэтому где он есть, берём его.
+function startOrientationSensor() {
+  if (!('RelativeOrientationSensor' in window)) return;
+
+  try {
+    const sensor = new RelativeOrientationSensor({ frequency: 60 });
+
+    sensor.addEventListener('reading', () => {
+      sensorActive = true;
+      deviceRotation.fromArray(sensor.quaternion);
+      aimFromDeviceRotation();
+    });
+
+    sensor.addEventListener('error', (event) => {
+      console.error('Orientation sensor error:', event.error);
+      sensor.stop();
+      sensorActive = false;
+    });
+
+    sensor.start();
+  } catch (error) {
+    console.error('Orientation sensor error:', error);
+  }
 }
 
 async function enableGyro() {
@@ -116,7 +164,9 @@ async function enableGyro() {
     }
   }
 
+  // deviceorientation — запасной вариант, пока (или если) датчик молчит
   window.addEventListener('deviceorientation', onDeviceOrientation);
+  startOrientationSensor();
 }
 
 // Включаем по первому касанию: на iOS pointerdown не считается жестом, touchend — считается
@@ -570,6 +620,8 @@ function animate(timestamp) {
 
   const time = timer.getElapsed();
   const delta = timer.getDelta();
+
+  updateCameraAim(delta);
 
   for (const target of targets) {
     if (!target.visible && time >= target.userData.respawnAt) {
