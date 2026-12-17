@@ -73,8 +73,13 @@ hud.innerHTML = `
     </div>
 
     <div class="hud-panel">
-      <span class="hud-label">ДЕЙСТВИЯ</span>
-      <span id="action-count">0</span>
+      <span class="hud-label">ОЧКИ</span>
+      <span id="score">0</span>
+    </div>
+
+    <div class="hud-panel">
+      <span class="hud-label">ТОЧНОСТЬ</span>
+      <span id="accuracy">0 / 0</span>
     </div>
 
     <button id="fullscreen-btn" type="button">
@@ -82,7 +87,7 @@ hud.innerHTML = `
     </button>
   </div>
 
-  <div class="crosshair">
+  <div class="crosshair" id="crosshair">
     <div class="crosshair-circle"></div>
     <div class="crosshair-horizontal"></div>
     <div class="crosshair-vertical"></div>
@@ -92,13 +97,13 @@ hud.innerHTML = `
   <button class="action-button left-button"
           id="left-action"
           type="button">
-    ДЕЙСТВИЕ
+    ОГОНЬ
   </button>
 
   <button class="action-button right-button"
           id="right-action"
           type="button">
-    ДЕЙСТВИЕ
+    ОГОНЬ
   </button>
 
   <div class="hud-bottom">
@@ -110,14 +115,18 @@ document.body.appendChild(hud);
 
 // Элементы интерфейса
 const statusElement = document.getElementById('game-status');
-const countElement = document.getElementById('action-count');
+const scoreElement = document.getElementById('score');
+const accuracyElement = document.getElementById('accuracy');
+const crosshairElement = document.getElementById('crosshair');
 
 const leftButton = document.getElementById('left-action');
 const rightButton = document.getElementById('right-action');
 const fullscreenButton = document.getElementById('fullscreen-btn');
 
-// Счётчик действий
-let actionCount = 0;
+// Счёт
+let score = 0;
+let shots = 0;
+let hits = 0;
 
 // Обработка нажатий
 function handleAction(event) {
@@ -125,10 +134,7 @@ function handleAction(event) {
 
   const button = event.currentTarget;
 
-  actionCount++;
-
-  countElement.textContent = actionCount;
-  statusElement.textContent = 'ДЕЙСТВИЕ ВЫПОЛНЕНО';
+  shoot();
 
   button.classList.add('active');
 
@@ -142,6 +148,7 @@ rightButton.addEventListener('pointerdown', handleAction);
 
 // Управление с клавиатуры
 const keyboardButtons = {
+  ' ': leftButton,
   a: leftButton,
   arrowleft: leftButton,
   d: rightButton,
@@ -159,10 +166,7 @@ window.addEventListener('keydown', (event) => {
   event.preventDefault();
   pressedKeys.add(key);
 
-  actionCount++;
-  countElement.textContent = actionCount;
-
-  statusElement.textContent = 'ДЕЙСТВИЕ ВЫПОЛНЕНО';
+  shoot();
 
   button.classList.add('active');
 });
@@ -281,10 +285,133 @@ const tail = new THREE.Mesh(
 tail.position.z = 0.8;
 target.add(tail);
 
-// Начальная позиция
+// Параметры полёта мишени: меняются при каждом появлении
+const flight = {
+  phase: 0,
+  speed: 0.5,
+  centerX: 0,
+  centerY: 3,
+  z: -35
+};
+
+// Мишень после попадания скрыта до этого момента (секунды)
+let respawnAt = 0;
+
 target.position.set(0, 3, -35);
 
 scene.add(target);
+
+function respawnTarget(time) {
+  flight.phase = Math.random() * Math.PI * 2;
+  flight.speed = 0.4 + Math.random() * 0.4;
+  flight.centerX = (Math.random() * 2 - 1) * 8;
+  flight.centerY = 1 + Math.random() * 6;
+  flight.z = -(28 + Math.random() * 17);
+
+  // Начинаем отсчёт траектории заново
+  flight.startTime = time;
+  target.visible = true;
+}
+
+// ======================================
+// СТРЕЛЬБА
+// ======================================
+
+// Радиус зоны попадания вокруг центра мишени
+// (чуть больше корпуса, чтобы крылья тоже считались)
+const HIT_RADIUS = 1.4;
+
+const raycaster = new THREE.Raycaster();
+const screenCenter = new THREE.Vector2(0, 0);
+
+function shoot() {
+  shots++;
+
+  // Вспышка прицела
+  crosshairElement.classList.remove('fire');
+  void crosshairElement.offsetWidth;
+  crosshairElement.classList.add('fire');
+
+  raycaster.setFromCamera(screenCenter, camera);
+
+  const isHit =
+    target.visible &&
+    raycaster.ray.distanceToPoint(target.position) < HIT_RADIUS;
+
+  if (isHit) {
+    hits++;
+    score += 100;
+    statusElement.textContent = 'ПОПАДАНИЕ!';
+
+    spawnExplosion(target.position);
+    target.visible = false;
+    respawnAt = timer.getElapsed() + 1;
+  } else {
+    statusElement.textContent = 'ПРОМАХ';
+  }
+
+  scoreElement.textContent = score;
+  accuracyElement.textContent = `${hits} / ${shots}`;
+}
+
+// ======================================
+// ВЗРЫВ
+// ======================================
+
+const EXPLOSION_TIME = 0.8;
+const particleGeometry = new THREE.SphereGeometry(0.25, 6, 4);
+const explosions = [];
+
+function spawnExplosion(position) {
+  const material = new THREE.MeshBasicMaterial({
+    color: 0xffaa22,
+    transparent: true
+  });
+
+  const group = new THREE.Group();
+  group.position.copy(position);
+
+  for (let i = 0; i < 24; i++) {
+    const particle = new THREE.Mesh(particleGeometry, material);
+
+    particle.userData.velocity = new THREE.Vector3(
+      Math.random() * 2 - 1,
+      Math.random() * 2 - 1,
+      Math.random() * 2 - 1
+    ).normalize().multiplyScalar(4 + Math.random() * 6);
+
+    group.add(particle);
+  }
+
+  scene.add(group);
+  explosions.push({ group, material, age: 0 });
+}
+
+function updateExplosions(delta) {
+  for (let i = explosions.length - 1; i >= 0; i--) {
+    const explosion = explosions[i];
+    explosion.age += delta;
+
+    const progress = explosion.age / EXPLOSION_TIME;
+
+    if (progress >= 1) {
+      scene.remove(explosion.group);
+      explosion.material.dispose();
+      explosions.splice(i, 1);
+      continue;
+    }
+
+    for (const particle of explosion.group.children) {
+      particle.position.addScaledVector(
+        particle.userData.velocity,
+        delta
+      );
+    }
+
+    explosion.material.opacity = 1 - progress;
+    explosion.material.color.setHSL(0.1 * (1 - progress), 1, 0.55);
+  }
+}
 
 // Анимация
 const timer = new THREE.Timer();
@@ -296,20 +423,29 @@ function animate(timestamp) {
   timer.update(timestamp);
 
   const time = timer.getElapsed();
+  const delta = timer.getDelta();
+
+  if (!target.visible && time >= respawnAt) {
+    respawnTarget(time);
+    statusElement.textContent = 'НОВАЯ ЦЕЛЬ';
+  }
 
   // Движение объекта
-  target.position.x = Math.sin(time * 0.5) * 12;
-  target.position.y = 3 + Math.sin(time * 0.8) * 2;
+  const t = (time - (flight.startTime ?? 0)) * flight.speed + flight.phase;
+
+  target.position.x = flight.centerX + Math.sin(t) * 12;
+  target.position.y = flight.centerY + Math.sin(t * 1.6) * 2;
+  target.position.z = flight.z;
 
   // Поворот объекта
-  target.rotation.z = Math.cos(time * 0.5) * 0.1;
+  target.rotation.z = Math.cos(t) * 0.1;
+
+  updateExplosions(delta);
 
   renderer.render(scene, camera);
 }
 
 requestAnimationFrame(animate);
-
-animate();
 
 // Адаптация под размер экрана
 window.addEventListener('resize', () => {
