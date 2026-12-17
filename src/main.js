@@ -24,7 +24,8 @@ const maxPitch = THREE.MathUtils.degToRad(20);
 
 function aimCamera(yaw, pitch) {
   camera.rotation.y = THREE.MathUtils.clamp(yaw, -maxYaw, maxYaw);
-  camera.rotation.x = THREE.MathUtils.clamp(pitch, -maxPitch, maxPitch);
+  // Ниже горизонта прицел не опускается: целей там нет
+  camera.rotation.x = THREE.MathUtils.clamp(pitch, 0, maxPitch);
 }
 
 window.addEventListener('pointermove', (event) => {
@@ -37,61 +38,71 @@ window.addEventListener('pointermove', (event) => {
   const normalizedY =
     (event.clientY / window.innerHeight) * 2 - 1;
 
-  aimCamera(-normalizedX * maxYaw, -normalizedY * maxPitch);
+  // Низ экрана — горизонт, верх — максимальный подъём прицела
+  aimCamera(-normalizedX * maxYaw, (1 - normalizedY) / 2 * maxPitch);
 });
 
 // ======================================
 // ПРИЦЕЛИВАНИЕ ГИРОСКОПОМ (телефон)
 // ======================================
 
-// Берём не абсолютную ориентацию телефона (deviceorientation), а скорость
-// его поворота: у углов ориентации бывают скачки на 180° около вертикали,
-// из-за них прицел перепрыгивал на другую половину экрана.
+// Ориентация телефона -> ориентация камеры
+// (та же формула, что в DeviceOrientationControls из three.js)
+const deviceEuler = new THREE.Euler();
+const deviceQuaternion = new THREE.Quaternion();
+const aimEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+const screenTransform = new THREE.Quaternion();
+const zAxis = new THREE.Vector3(0, 0, 1);
+// Камера смотрит из задней стороны телефона, а не из его верхнего края
+const backCameraFix = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5));
+
+// Положение телефона, которое считается «прямо вперёд» и «на горизонте»
+let gyroBase = null;
 let gyroEnabled = false;
-let lastMotionTime = null;
 
-function onDeviceMotion(event) {
-  const rate = event.rotationRate;
-
-  // На ПК событие может прийти без данных гироскопа
-  if (!rate || rate.beta === null || rate.gamma === null) return;
-
-  const dt = lastMotionTime === null
-    ? 0
-    : Math.min((event.timeStamp - lastMotionTime) / 1000, 0.1);
-  lastMotionTime = event.timeStamp;
-
-  if (dt === 0) {
-    statusElement.textContent = 'ГИРОСКОП ВКЛ';
-    return;
-  }
-
-  // Оси экрана в осях телефона: в альбомной ориентации «вверх» экрана —
-  // это бок телефона
-  const angle = THREE.MathUtils.degToRad(
+function screenAngle() {
+  return THREE.MathUtils.degToRad(
     screen.orientation?.angle ?? window.orientation ?? 0
-  );
-  const sin = Math.sin(angle);
-  const cos = Math.cos(angle);
-
-  // beta — поворот вокруг оси X телефона, gamma — вокруг оси Y (градусы/с)
-  const yawRate = rate.beta * sin + rate.gamma * cos;
-  const pitchRate = rate.beta * cos - rate.gamma * sin;
-
-  aimCamera(
-    camera.rotation.y + THREE.MathUtils.degToRad(yawRate) * dt,
-    camera.rotation.x + THREE.MathUtils.degToRad(pitchRate) * dt
   );
 }
 
+function onDeviceOrientation(event) {
+  // На ПК событие может прийти с пустыми значениями
+  if (event.alpha === null || event.beta === null) return;
+
+  const d = THREE.MathUtils.degToRad;
+
+  deviceEuler.set(d(event.beta), d(event.alpha), -d(event.gamma), 'YXZ');
+  deviceQuaternion.setFromEuler(deviceEuler);
+  deviceQuaternion.multiply(backCameraFix);
+  deviceQuaternion.multiply(
+    screenTransform.setFromAxisAngle(zAxis, -screenAngle())
+  );
+
+  aimEuler.setFromQuaternion(deviceQuaternion, 'YXZ');
+
+  if (!gyroBase) {
+    gyroBase = { yaw: aimEuler.y, pitch: aimEuler.x };
+    statusElement.textContent = 'ГИРОСКОП ВКЛ';
+  }
+
+  // Разница углов с переходом через ±180°
+  const yaw = Math.atan2(
+    Math.sin(aimEuler.y - gyroBase.yaw),
+    Math.cos(aimEuler.y - gyroBase.yaw)
+  );
+
+  aimCamera(yaw, aimEuler.x - gyroBase.pitch);
+}
+
 async function enableGyro() {
-  if (gyroEnabled || typeof DeviceMotionEvent === 'undefined') return;
+  if (gyroEnabled || typeof DeviceOrientationEvent === 'undefined') return;
   gyroEnabled = true;
 
   // iOS спрашивает разрешение, и только по жесту пользователя
-  if (typeof DeviceMotionEvent.requestPermission === 'function') {
+  if (typeof DeviceOrientationEvent.requestPermission === 'function') {
     try {
-      const state = await DeviceMotionEvent.requestPermission();
+      const state = await DeviceOrientationEvent.requestPermission();
 
       if (state !== 'granted') {
         statusElement.textContent = 'ГИРОСКОП ЗАПРЕЩЁН';
@@ -105,11 +116,14 @@ async function enableGyro() {
     }
   }
 
-  window.addEventListener('devicemotion', onDeviceMotion);
+  window.addEventListener('deviceorientation', onDeviceOrientation);
 }
 
 // Включаем по первому касанию: на iOS pointerdown не считается жестом, touchend — считается
 window.addEventListener('touchend', enableGyro);
+
+// Центр НЕ сбрасываем при повороте экрана: направление взгляда от этого
+// не меняется, а сброс заставлял прицел и цели прыгать по экрану.
 
 // Рендерер
 const renderer = new THREE.WebGLRenderer({
@@ -198,8 +212,9 @@ const rightButton = document.getElementById('right-action');
 const fullscreenButton = document.getElementById('fullscreen-btn');
 const centerButton = document.getElementById('center-btn');
 
-// Прицел в центр: текущее положение телефона становится «прямо вперёд»
+// Текущее положение телефона становится «прямо вперёд»
 centerButton.addEventListener('click', () => {
+  gyroBase = null;
   aimCamera(0, 0);
 });
 
