@@ -72,11 +72,14 @@ canvas {
   letter-spacing: 1px;
 }
 
+#center-btn {
+  margin-left: auto;
+}
+
+#center-btn,
 #fullscreen-btn {
   width: 42px;
   height: 42px;
-
-  margin-left: auto;
 
   color: white;
   font-size: 25px;
