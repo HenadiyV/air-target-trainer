@@ -404,9 +404,9 @@ function levelForScore(points) {
   return Math.min(MAX_LEVEL, 1 + Math.floor(points / POINTS_PER_LEVEL));
 }
 
-// Уровень 1 — 2 мишени, с уровня 4 — 5 мишеней
+// Уровни 1–3 — одна мишень, 4–6 — две, с 7-го — три
 function targetCountForLevel(lvl) {
-  return Math.min(5, lvl + 1);
+  return Math.min(3, 1 + Math.floor((lvl - 1) / 3));
 }
 
 // ======================================
@@ -607,6 +607,95 @@ function shoot() {
 }
 
 // ======================================
+// ЗВУК МИШЕНЕЙ
+// ======================================
+
+// У каждой мишени свой гул: чем ближе она к прицелу, тем громче и выше,
+// а слева/справа слышно, с какой стороны она летит.
+let audio = null;
+
+// Браузер разрешает звук только после касания или нажатия клавиши
+function enableAudio() {
+  if (audio) {
+    audio.context.resume();
+    return;
+  }
+
+  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContextClass) return;
+
+  const context = new AudioContextClass();
+  // Мягче «пила»: срезаем верхние частоты
+  const filter = context.createBiquadFilter();
+  filter.type = 'lowpass';
+  filter.frequency.value = 900;
+  filter.connect(context.destination);
+
+  audio = { context, output: filter };
+}
+
+window.addEventListener('pointerdown', enableAudio);
+window.addEventListener('keydown', enableAudio);
+window.addEventListener('touchend', enableAudio);
+
+function createVoice() {
+  const { context, output } = audio;
+
+  const oscillator = context.createOscillator();
+  oscillator.type = 'sawtooth';
+
+  const gain = context.createGain();
+  gain.gain.value = 0;
+
+  const panner = context.createStereoPanner
+    ? context.createStereoPanner()
+    : null;
+
+  oscillator.connect(gain);
+  if (panner) {
+    gain.connect(panner);
+    panner.connect(output);
+  } else {
+    gain.connect(output);
+  }
+
+  oscillator.start();
+  return { oscillator, gain, panner };
+}
+
+const toTarget = new THREE.Vector3();
+const SOUND_RANGE = THREE.MathUtils.degToRad(90);
+
+function updateTargetSounds() {
+  if (!audio) return;
+
+  const now = audio.context.currentTime;
+
+  for (const target of targets) {
+    const voice = target.userData.voice ??= createVoice();
+
+    if (!target.visible) {
+      voice.gain.gain.setTargetAtTime(0, now, 0.05);
+      continue;
+    }
+
+    // Направление на мишень в осях камеры: прицел смотрит в -Z
+    toTarget.copy(target.position).applyMatrix4(camera.matrixWorldInverse);
+    const distance = toTarget.length();
+    const angle = Math.acos(THREE.MathUtils.clamp(-toTarget.z / distance, -1, 1));
+
+    // 1 — мишень прямо в прицеле, 0 — в 90° от него и дальше
+    const closeness = Math.max(0, 1 - angle / SOUND_RANGE);
+
+    voice.gain.gain.setTargetAtTime(0.02 + 0.18 * closeness * closeness, now, 0.05);
+    voice.oscillator.frequency.setTargetAtTime(80 + 220 * closeness, now, 0.05);
+    voice.panner?.pan.setTargetAtTime(
+      THREE.MathUtils.clamp(toTarget.x / distance, -1, 1), now, 0.05
+    );
+  }
+}
+
+// ======================================
 // ВЗРЫВ
 // ======================================
 
@@ -688,6 +777,7 @@ function animate(timestamp) {
   }
 
   updateExplosions(delta);
+  updateTargetSounds();
 
   renderer.render(scene, camera);
 }
