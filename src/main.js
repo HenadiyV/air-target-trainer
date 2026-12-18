@@ -19,12 +19,25 @@ camera.lookAt(0, 0, -1);
 camera.rotation.order = 'YXZ';
 
 // Управление камерой мышью
-const maxYaw = THREE.MathUtils.degToRad(35);
-const maxPitch = THREE.MathUtils.degToRad(20);
+// Широкий поворот: мишени появляются сбоку, за краем экрана
+const maxYaw = THREE.MathUtils.degToRad(100);
+const maxPitch = THREE.MathUtils.degToRad(45);
+
+// Куда смотрит прицел; камера плавно догоняет его в animate(),
+// чтобы дрожание датчика не трясло картинку
+const aim = { yaw: 0, pitch: 0 };
+const AIM_SMOOTHING = 12; // чем больше, тем быстрее и менее плавно
 
 function aimCamera(yaw, pitch) {
-  camera.rotation.y = THREE.MathUtils.clamp(yaw, -maxYaw, maxYaw);
-  camera.rotation.x = THREE.MathUtils.clamp(pitch, -maxPitch, maxPitch);
+  aim.yaw = THREE.MathUtils.clamp(yaw, -maxYaw, maxYaw);
+  // Ниже горизонта прицел не опускается: целей там нет
+  aim.pitch = THREE.MathUtils.clamp(pitch, 0, maxPitch);
+}
+
+function updateCameraAim(delta) {
+  const k = 1 - Math.exp(-AIM_SMOOTHING * delta);
+  camera.rotation.y += (aim.yaw - camera.rotation.y) * k;
+  camera.rotation.x += (aim.pitch - camera.rotation.x) * k;
 }
 
 window.addEventListener('pointermove', (event) => {
@@ -37,26 +50,32 @@ window.addEventListener('pointermove', (event) => {
   const normalizedY =
     (event.clientY / window.innerHeight) * 2 - 1;
 
-  aimCamera(-normalizedX * maxYaw, -normalizedY * maxPitch);
+  // Низ экрана — горизонт, верх — максимальный подъём прицела
+  aimCamera(-normalizedX * maxYaw, (1 - normalizedY) / 2 * maxPitch);
 });
 
 // ======================================
 // ПРИЦЕЛИВАНИЕ ГИРОСКОПОМ (телефон)
 // ======================================
 
-// Ориентация телефона -> ориентация камеры
-// (та же формула, что в DeviceOrientationControls из three.js)
-const deviceEuler = new THREE.Euler();
-const deviceQuaternion = new THREE.Quaternion();
+// Ориентация телефона -> ориентация камеры.
+// R — поворот телефона относительно Земли (как в спецификации
+// DeviceOrientation), камера = C · R · Rz(-угол экрана), где C переводит
+// оси Земли (Z вверх) в оси three.js (Y вверх) и разворачивает взгляд
+// из задней стороны телефона.
+const deviceRotation = new THREE.Quaternion();
+const cameraQuaternion = new THREE.Quaternion();
 const aimEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 const screenTransform = new THREE.Quaternion();
 const zAxis = new THREE.Vector3(0, 0, 1);
-// Камера смотрит из задней стороны телефона, а не из его верхнего края
-const backCameraFix = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5));
+const earthToScene = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5));
+const orientationEuler = new THREE.Euler();
 
-// Положение телефона, которое считается «прямо вперёд»
+// Положение телефона, которое считается «прямо вперёд» и «на горизонте»
 let gyroBase = null;
 let gyroEnabled = false;
+// Пришли данные от датчика-кватерниона: углы deviceorientation больше не нужны
+let sensorActive = false;
 
 function screenAngle() {
   return THREE.MathUtils.degToRad(
@@ -64,20 +83,13 @@ function screenAngle() {
   );
 }
 
-function onDeviceOrientation(event) {
-  // На ПК событие может прийти с пустыми значениями
-  if (event.alpha === null || event.beta === null) return;
+function aimFromDeviceRotation() {
+  cameraQuaternion
+    .copy(earthToScene)
+    .multiply(deviceRotation)
+    .multiply(screenTransform.setFromAxisAngle(zAxis, -screenAngle()));
 
-  const d = THREE.MathUtils.degToRad;
-
-  deviceEuler.set(d(event.beta), d(event.alpha), -d(event.gamma), 'YXZ');
-  deviceQuaternion.setFromEuler(deviceEuler);
-  deviceQuaternion.multiply(backCameraFix);
-  deviceQuaternion.multiply(
-    screenTransform.setFromAxisAngle(zAxis, -screenAngle())
-  );
-
-  aimEuler.setFromQuaternion(deviceQuaternion, 'YXZ');
+  aimEuler.setFromQuaternion(cameraQuaternion, 'YXZ');
 
   if (!gyroBase) {
     gyroBase = { yaw: aimEuler.y, pitch: aimEuler.x };
@@ -91,6 +103,45 @@ function onDeviceOrientation(event) {
   );
 
   aimCamera(yaw, aimEuler.x - gyroBase.pitch);
+}
+
+function onDeviceOrientation(event) {
+  // На ПК событие может прийти с пустыми значениями
+  if (sensorActive || event.alpha === null || event.beta === null) return;
+
+  const d = THREE.MathUtils.degToRad;
+
+  // R = Rz(alpha) · Rx(beta) · Ry(gamma)
+  orientationEuler.set(d(event.beta), d(event.gamma), d(event.alpha), 'ZXY');
+  deviceRotation.setFromEuler(orientationEuler);
+  aimFromDeviceRotation();
+}
+
+// Chrome на Android отдаёт поворот телефона сразу кватернионом.
+// В альбомном хвате углы alpha/beta/gamma у горизонта перескакивают на 180°,
+// а кватернион — нет, поэтому где он есть, берём его.
+function startOrientationSensor() {
+  if (!('RelativeOrientationSensor' in window)) return;
+
+  try {
+    const sensor = new RelativeOrientationSensor({ frequency: 60 });
+
+    sensor.addEventListener('reading', () => {
+      sensorActive = true;
+      deviceRotation.fromArray(sensor.quaternion);
+      aimFromDeviceRotation();
+    });
+
+    sensor.addEventListener('error', (event) => {
+      console.error('Orientation sensor error:', event.error);
+      sensor.stop();
+      sensorActive = false;
+    });
+
+    sensor.start();
+  } catch (error) {
+    console.error('Orientation sensor error:', error);
+  }
 }
 
 async function enableGyro() {
@@ -114,16 +165,16 @@ async function enableGyro() {
     }
   }
 
+  // deviceorientation — запасной вариант, пока (или если) датчик молчит
   window.addEventListener('deviceorientation', onDeviceOrientation);
+  startOrientationSensor();
 }
 
 // Включаем по первому касанию: на iOS pointerdown не считается жестом, touchend — считается
 window.addEventListener('touchend', enableGyro);
 
-// Новое «прямо вперёд» после поворота экрана
-screen.orientation?.addEventListener('change', () => {
-  gyroBase = null;
-});
+// Центр НЕ сбрасываем при повороте экрана: направление взгляда от этого
+// не меняется, а сброс заставлял прицел и цели прыгать по экрану.
 
 // Рендерер
 const renderer = new THREE.WebGLRenderer({
@@ -353,9 +404,9 @@ function levelForScore(points) {
   return Math.min(MAX_LEVEL, 1 + Math.floor(points / POINTS_PER_LEVEL));
 }
 
-// Уровень 1 — 2 мишени, с уровня 4 — 5 мишеней
+// Уровни 1–3 — одна мишень, 4–6 — две, с 7-го — три
 function targetCountForLevel(lvl) {
-  return Math.min(5, lvl + 1);
+  return Math.min(3, 1 + Math.floor((lvl - 1) / 3));
 }
 
 // ======================================
@@ -381,12 +432,17 @@ function createTarget() {
 
   // Параметры полёта: меняются при каждом появлении
   target.userData.flight = {
-    phase: 0,
-    speed: 0.5,
-    centerX: 0,
-    centerY: 3,
-    z: -35,
-    startTime: 0
+    start: new THREE.Vector3(),
+    end: new THREE.Vector3(),
+    side: new THREE.Vector3(),
+    duration: 1,
+    startTime: 0,
+    weaveAmp: 0,
+    weaveFreq: 0,
+    climbAmp: 0,
+    climbFreq: 0,
+    surge: 0,
+    phase: 0
   };
 
   // Скрытая мишень ждёт этого момента (секунды)
@@ -399,33 +455,83 @@ function createTarget() {
 
 const targets = [];
 
+const rand = (min, max) => min + Math.random() * (max - min);
+const deg = THREE.MathUtils.degToRad;
+
+// Точка в направлении azimuth (как поворот камеры: + это влево) на расстоянии distance
+function pointAt(vector, azimuth, distance, height) {
+  return vector.set(-Math.sin(azimuth) * distance, height, -Math.cos(azimuth) * distance);
+}
+
 function respawnTarget(target, time) {
   const flight = target.userData.flight;
   // С каждым уровнем мишени быстрее и дальше
   const speedBoost = 1 + (level - 1) * 0.15;
   const extraDistance = (level - 1) * 4;
 
-  flight.phase = Math.random() * Math.PI * 2;
-  flight.speed = (0.4 + Math.random() * 0.4) * speedBoost;
-  flight.centerX = (Math.random() * 2 - 1) * 8;
-  flight.centerY = 1 + Math.random() * 6;
-  flight.z = -(28 + extraDistance + Math.random() * 17);
+  // Появляемся сбоку, за краем экрана относительно того, куда сейчас смотрит прицел
+  const halfFov = Math.atan(Math.tan(deg(camera.fov / 2)) * camera.aspect);
+  let side = Math.random() < 0.5 ? 1 : -1;
+  const offset = halfFov + deg(rand(6, 15));
+  if (Math.abs(camera.rotation.y + side * offset) > deg(85)) side = -side;
+  const startAzimuth = THREE.MathUtils.clamp(camera.rotation.y + side * offset, -deg(85), deg(85));
 
-  // Начинаем отсчёт траектории заново
+  // Пролетаем через сектор прицеливания и уходим вдаль на другую сторону
+  const startDistance = rand(25, 45) + extraDistance;
+  pointAt(flight.start, startAzimuth, startDistance, rand(2, 9));
+  pointAt(flight.end, -side * deg(rand(10, 50)), startDistance * rand(2, 3), rand(5, 20));
+
+  // Горизонтальное направление «вбок» от линии полёта — для виляний
+  flight.side.subVectors(flight.end, flight.start).setY(0).normalize();
+  flight.side.set(-flight.side.z, 0, flight.side.x);
+
+  const speed = rand(8, 14) * speedBoost;
+  flight.duration = flight.start.distanceTo(flight.end) / speed;
+
+  // Случайные виляния, набор высоты и рывки скорости
+  flight.weaveAmp = rand(1, 5);
+  flight.weaveFreq = rand(0.2, 0.7);
+  flight.climbAmp = rand(0.5, 3);
+  flight.climbFreq = rand(0.3, 0.9);
+  flight.surge = rand(-0.07, 0.07);
+  flight.phase = Math.random() * Math.PI * 2;
+
   flight.startTime = time;
   target.visible = true;
 }
 
+const previousPosition = new THREE.Vector3();
+const flightDirection = new THREE.Vector3();
+
 function moveTarget(target, time) {
   const flight = target.userData.flight;
-  const t = (time - flight.startTime) * flight.speed + flight.phase;
+  const t = time - flight.startTime;
+  const linear = t / flight.duration;
 
-  target.position.x = flight.centerX + Math.sin(t) * 12;
-  target.position.y = flight.centerY + Math.sin(t * 1.6) * 2;
-  target.position.z = flight.z;
+  // Улетела вдаль — пропадает и появится снова в другом месте
+  if (linear >= 1) {
+    target.visible = false;
+    target.userData.respawnAt = time + rand(0.3, 1);
+    return;
+  }
 
-  // Покачивание крыльями
-  target.rotation.z = Math.cos(t) * 0.1;
+  // Неравномерная скорость: |surge| · 2π < 1, поэтому мишень не летит назад
+  const u = linear + flight.surge * Math.sin(linear * Math.PI * 2);
+  const weave = Math.sin(t * flight.weaveFreq * Math.PI * 2 + flight.phase);
+
+  previousPosition.copy(target.position);
+
+  target.position
+    .lerpVectors(flight.start, flight.end, u)
+    .addScaledVector(flight.side, weave * flight.weaveAmp);
+  target.position.y += Math.sin(t * flight.climbFreq * Math.PI * 2 + flight.phase) * flight.climbAmp;
+
+  // Нос по направлению полёта (хвост модели смотрит в +Z), крен на вилянии
+  flightDirection.subVectors(target.position, previousPosition);
+  if (t > 0 && flightDirection.lengthSq() > 1e-8) {
+    target.lookAt(previousPosition.sub(flightDirection));
+    target.rotateZ(-weave * 0.4);
+  }
 }
 
 // Добавляет мишени до нужного количества для уровня
@@ -501,6 +607,100 @@ function shoot() {
 }
 
 // ======================================
+// ЗВУК МИШЕНЕЙ
+// ======================================
+
+// У каждой мишени свой гул: чем ближе она к игроку, тем громче,
+// чем ближе к прицелу, тем выше; слева/справа слышно, с какой стороны она летит.
+let audio = null;
+
+// Браузер разрешает звук только после касания или нажатия клавиши
+function enableAudio() {
+  if (audio) {
+    audio.context.resume();
+    return;
+  }
+
+  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContextClass) return;
+
+  const context = new AudioContextClass();
+  // Мягче «пила»: срезаем верхние частоты
+  const filter = context.createBiquadFilter();
+  filter.type = 'lowpass';
+  filter.frequency.value = 900;
+  filter.connect(context.destination);
+
+  audio = { context, output: filter };
+}
+
+window.addEventListener('pointerdown', enableAudio);
+window.addEventListener('keydown', enableAudio);
+window.addEventListener('touchend', enableAudio);
+
+function createVoice() {
+  const { context, output } = audio;
+
+  const oscillator = context.createOscillator();
+  oscillator.type = 'sawtooth';
+
+  const gain = context.createGain();
+  gain.gain.value = 0;
+
+  const panner = context.createStereoPanner
+    ? context.createStereoPanner()
+    : null;
+
+  oscillator.connect(gain);
+  if (panner) {
+    gain.connect(panner);
+    panner.connect(output);
+  } else {
+    gain.connect(output);
+  }
+
+  oscillator.start();
+  return { oscillator, gain, panner };
+}
+
+const toTarget = new THREE.Vector3();
+const SOUND_RANGE = THREE.MathUtils.degToRad(90);
+
+function updateTargetSounds() {
+  if (!audio) return;
+
+  const now = audio.context.currentTime;
+
+  for (const target of targets) {
+    const voice = target.userData.voice ??= createVoice();
+
+    if (!target.visible) {
+      voice.gain.gain.setTargetAtTime(0, now, 0.05);
+      continue;
+    }
+
+    // Направление на мишень в осях камеры: прицел смотрит в -Z
+    toTarget.copy(target.position).applyMatrix4(camera.matrixWorldInverse);
+    const distance = toTarget.length();
+    const angle = Math.acos(THREE.MathUtils.clamp(-toTarget.z / distance, -1, 1));
+
+    // 1 — мишень прямо в прицеле, 0 — в 90° от него и дальше
+    const closeness = Math.max(0, 1 - angle / SOUND_RANGE);
+
+    // Громкость — от расстояния до игрока: близко громко, вдали едва слышно.
+    // Около прицела ещё немного громче.
+    const nearness = Math.min(1, (20 / distance) ** 1.5);
+    const volume = 0.3 * nearness * (0.5 + 0.5 * closeness);
+
+    voice.gain.gain.setTargetAtTime(volume, now, 0.05);
+    voice.oscillator.frequency.setTargetAtTime(80 + 220 * closeness, now, 0.05);
+    voice.panner?.pan.setTargetAtTime(
+      THREE.MathUtils.clamp(toTarget.x / distance, -1, 1), now, 0.05
+    );
+  }
+}
+
+// ======================================
 // ВЗРЫВ
 // ======================================
 
@@ -571,6 +771,8 @@ function animate(timestamp) {
   const time = timer.getElapsed();
   const delta = timer.getDelta();
 
+  updateCameraAim(delta);
+
   for (const target of targets) {
     if (!target.visible && time >= target.userData.respawnAt) {
       respawnTarget(target, time);
@@ -580,6 +782,7 @@ function animate(timestamp) {
   }
 
   updateExplosions(delta);
+  updateTargetSounds();
 
   renderer.render(scene, camera);
 }
