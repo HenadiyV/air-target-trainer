@@ -431,12 +431,17 @@ function createTarget() {
 
   // Параметры полёта: меняются при каждом появлении
   target.userData.flight = {
-    phase: 0,
-    speed: 0.5,
-    centerX: 0,
-    centerY: 3,
-    z: -35,
-    startTime: 0
+    start: new THREE.Vector3(),
+    end: new THREE.Vector3(),
+    side: new THREE.Vector3(),
+    duration: 1,
+    startTime: 0,
+    weaveAmp: 0,
+    weaveFreq: 0,
+    climbAmp: 0,
+    climbFreq: 0,
+    surge: 0,
+    phase: 0
   };
 
   // Скрытая мишень ждёт этого момента (секунды)
@@ -449,33 +454,83 @@ function createTarget() {
 
 const targets = [];
 
+const rand = (min, max) => min + Math.random() * (max - min);
+const deg = THREE.MathUtils.degToRad;
+
+// Точка в направлении azimuth (как поворот камеры: + это влево) на расстоянии distance
+function pointAt(vector, azimuth, distance, height) {
+  return vector.set(-Math.sin(azimuth) * distance, height, -Math.cos(azimuth) * distance);
+}
+
 function respawnTarget(target, time) {
   const flight = target.userData.flight;
   // С каждым уровнем мишени быстрее и дальше
   const speedBoost = 1 + (level - 1) * 0.15;
   const extraDistance = (level - 1) * 4;
 
-  flight.phase = Math.random() * Math.PI * 2;
-  flight.speed = (0.4 + Math.random() * 0.4) * speedBoost;
-  flight.centerX = (Math.random() * 2 - 1) * 8;
-  flight.centerY = 1 + Math.random() * 6;
-  flight.z = -(28 + extraDistance + Math.random() * 17);
+  // Появляемся сбоку, за краем экрана относительно того, куда сейчас смотрит прицел
+  const halfFov = Math.atan(Math.tan(deg(camera.fov / 2)) * camera.aspect);
+  let side = Math.random() < 0.5 ? 1 : -1;
+  const offset = halfFov + deg(rand(6, 15));
+  if (Math.abs(camera.rotation.y + side * offset) > deg(85)) side = -side;
+  const startAzimuth = THREE.MathUtils.clamp(camera.rotation.y + side * offset, -deg(85), deg(85));
 
-  // Начинаем отсчёт траектории заново
+  // Пролетаем через сектор прицеливания и уходим вдаль на другую сторону
+  const startDistance = rand(25, 45) + extraDistance;
+  pointAt(flight.start, startAzimuth, startDistance, rand(2, 9));
+  pointAt(flight.end, -side * deg(rand(10, 50)), startDistance * rand(2, 3), rand(5, 20));
+
+  // Горизонтальное направление «вбок» от линии полёта — для виляний
+  flight.side.subVectors(flight.end, flight.start).setY(0).normalize();
+  flight.side.set(-flight.side.z, 0, flight.side.x);
+
+  const speed = rand(8, 14) * speedBoost;
+  flight.duration = flight.start.distanceTo(flight.end) / speed;
+
+  // Случайные виляния, набор высоты и рывки скорости
+  flight.weaveAmp = rand(1, 5);
+  flight.weaveFreq = rand(0.2, 0.7);
+  flight.climbAmp = rand(0.5, 3);
+  flight.climbFreq = rand(0.3, 0.9);
+  flight.surge = rand(-0.07, 0.07);
+  flight.phase = Math.random() * Math.PI * 2;
+
   flight.startTime = time;
   target.visible = true;
 }
 
+const previousPosition = new THREE.Vector3();
+const flightDirection = new THREE.Vector3();
+
 function moveTarget(target, time) {
   const flight = target.userData.flight;
-  const t = (time - flight.startTime) * flight.speed + flight.phase;
+  const t = time - flight.startTime;
+  const linear = t / flight.duration;
 
-  target.position.x = flight.centerX + Math.sin(t) * 12;
-  target.position.y = flight.centerY + Math.sin(t * 1.6) * 2;
-  target.position.z = flight.z;
+  // Улетела вдаль — пропадает и появится снова в другом месте
+  if (linear >= 1) {
+    target.visible = false;
+    target.userData.respawnAt = time + rand(0.3, 1);
+    return;
+  }
 
-  // Покачивание крыльями
-  target.rotation.z = Math.cos(t) * 0.1;
+  // Неравномерная скорость: |surge| · 2π < 1, поэтому мишень не летит назад
+  const u = linear + flight.surge * Math.sin(linear * Math.PI * 2);
+  const weave = Math.sin(t * flight.weaveFreq * Math.PI * 2 + flight.phase);
+
+  previousPosition.copy(target.position);
+
+  target.position
+    .lerpVectors(flight.start, flight.end, u)
+    .addScaledVector(flight.side, weave * flight.weaveAmp);
+  target.position.y += Math.sin(t * flight.climbFreq * Math.PI * 2 + flight.phase) * flight.climbAmp;
+
+  // Нос по направлению полёта (хвост модели смотрит в +Z), крен на вилянии
+  flightDirection.subVectors(target.position, previousPosition);
+  if (t > 0 && flightDirection.lengthSq() > 1e-8) {
+    target.lookAt(previousPosition.sub(flightDirection));
+    target.rotateZ(-weave * 0.4);
+  }
 }
 
 // Добавляет мишени до нужного количества для уровня
