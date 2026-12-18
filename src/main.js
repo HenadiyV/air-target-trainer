@@ -610,8 +610,8 @@ function shoot() {
 // ЗВУК МИШЕНЕЙ
 // ======================================
 
-// У каждой мишени свой гул: чем ближе она к прицелу, тем громче и выше,
-// а слева/справа слышно, с какой стороны она летит.
+// У каждой мишени свой гул: чем ближе она к игроку, тем громче,
+// чем ближе к прицелу, тем выше; слева/справа слышно, с какой стороны она летит.
 let audio = null;
 
 // Браузер разрешает звук только после касания или нажатия клавиши
@@ -687,7 +687,12 @@ function updateTargetSounds() {
     // 1 — мишень прямо в прицеле, 0 — в 90° от него и дальше
     const closeness = Math.max(0, 1 - angle / SOUND_RANGE);
 
-    voice.gain.gain.setTargetAtTime(0.02 + 0.18 * closeness * closeness, now, 0.05);
+    // Громкость — от расстояния до игрока: близко громко, вдали едва слышно.
+    // Около прицела ещё немного громче.
+    const nearness = Math.min(1, (20 / distance) ** 1.5);
+    const volume = 0.3 * nearness * (0.5 + 0.5 * closeness);
+
+    voice.gain.gain.setTargetAtTime(volume, now, 0.05);
     voice.oscillator.frequency.setTargetAtTime(80 + 220 * closeness, now, 0.05);
     voice.panner?.pan.setTargetAtTime(
       THREE.MathUtils.clamp(toTarget.x / distance, -1, 1), now, 0.05
