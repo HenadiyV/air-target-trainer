@@ -216,6 +216,10 @@ hud.innerHTML = `
       <span id="accuracy">0 / 0</span>
     </div>
 
+    <button id="pause-btn" type="button" title="Пауза (P)">
+      ⏸
+    </button>
+
     <button id="center-btn" type="button" title="Прицел в центр">
       ⌖
     </button>
@@ -244,6 +248,10 @@ hud.innerHTML = `
     ОГОНЬ
   </button>
 
+  <button id="pause-overlay" type="button">
+    ПАУЗА<br><small>нажмите, чтобы продолжить</small>
+  </button>
+
   <div class="hud-bottom">
     AIR TARGET TRAINER
   </div>
@@ -267,6 +275,47 @@ const centerButton = document.getElementById('center-btn');
 centerButton.addEventListener('click', () => {
   gyroBase = null;
   aimCamera(0, 0);
+});
+
+// ======================================
+// ПАУЗА
+// ======================================
+
+const pauseButton = document.getElementById('pause-btn');
+const pauseOverlay = document.getElementById('pause-overlay');
+
+let paused = false;
+// Игровое время: на паузе не идёт, поэтому мишени замирают на месте
+let gameTime = 0;
+let statusBeforePause = '';
+
+function setPaused(value) {
+  if (paused === value) return;
+  paused = value;
+
+  pauseButton.textContent = paused ? '▶' : '⏸';
+  pauseOverlay.classList.toggle('visible', paused);
+
+  if (paused) {
+    statusBeforePause = statusElement.textContent;
+    statusElement.textContent = 'ПАУЗА';
+    audio?.context.suspend();
+  } else {
+    statusElement.textContent = statusBeforePause;
+    audio?.context.resume();
+  }
+}
+
+pauseButton.addEventListener('click', () => setPaused(!paused));
+pauseOverlay.addEventListener('click', () => setPaused(false));
+
+window.addEventListener('keydown', (event) => {
+  if (event.key.toLowerCase() === 'p' || event.key === 'з') setPaused(!paused);
+});
+
+// Ушли на другой экран или свернули браузер — пауза и тишина
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) setPaused(true);
 });
 
 // Счёт
@@ -558,6 +607,8 @@ const raycaster = new THREE.Raycaster();
 const screenCenter = new THREE.Vector2(0, 0);
 
 function shoot() {
+  if (paused) return;
+
   shots++;
 
   // Вспышка прицела
@@ -588,7 +639,7 @@ function shoot() {
 
     spawnExplosion(hitTarget.position);
     hitTarget.visible = false;
-    hitTarget.userData.respawnAt = timer.getElapsed() + 1;
+    hitTarget.userData.respawnAt = gameTime + 1;
 
     const newLevel = levelForScore(score);
 
@@ -596,7 +647,7 @@ function shoot() {
       level = newLevel;
       levelElement.textContent = level;
       statusElement.textContent = `УРОВЕНЬ ${level}!`;
-      syncTargetCount(timer.getElapsed());
+      syncTargetCount(gameTime);
     }
   } else {
     statusElement.textContent = 'ПРОМАХ';
@@ -617,7 +668,7 @@ let audio = null;
 // Браузер разрешает звук только после касания или нажатия клавиши
 function enableAudio() {
   if (audio) {
-    audio.context.resume();
+    if (!paused) audio.context.resume();
     return;
   }
 
@@ -768,8 +819,15 @@ function animate(timestamp) {
 
   timer.update(timestamp);
 
-  const time = timer.getElapsed();
   const delta = timer.getDelta();
+
+  if (paused) {
+    renderer.render(scene, camera);
+    return;
+  }
+
+  gameTime += delta;
+  const time = gameTime;
 
   updateCameraAim(delta);
 

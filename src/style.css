@@ -72,10 +72,11 @@ canvas {
   letter-spacing: 1px;
 }
 
-#center-btn {
+#pause-btn {
   margin-left: auto;
 }
 
+#pause-btn,
 #center-btn,
 #fullscreen-btn {
   width: 42px;
@@ -262,6 +263,7 @@ canvas {
     font-size: 9px;
   }
 
+  #pause-btn,
   #center-btn,
   #fullscreen-btn {
     width: 30px;
@@ -282,4 +284,33 @@ canvas {
   .hud-bottom {
     display: none;
   }
+}
+
+/* Пауза */
+
+#pause-overlay {
+  position: absolute;
+  inset: 0;
+  display: none;
+
+  color: white;
+  font-size: 32px;
+  font-weight: bold;
+  letter-spacing: 4px;
+
+  background: rgba(0, 0, 0, 0.45);
+  border: none;
+
+  pointer-events: auto;
+  touch-action: manipulation;
+}
+
+#pause-overlay small {
+  font-size: 13px;
+  font-weight: normal;
+  letter-spacing: 1px;
+}
+
+#pause-overlay.visible {
+  display: block;
 }
