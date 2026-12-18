@@ -19,8 +19,9 @@ camera.lookAt(0, 0, -1);
 camera.rotation.order = 'YXZ';
 
 // Управление камерой мышью
-const maxYaw = THREE.MathUtils.degToRad(35);
-const maxPitch = THREE.MathUtils.degToRad(20);
+// Широкий поворот: мишени появляются сбоку, за краем экрана
+const maxYaw = THREE.MathUtils.degToRad(100);
+const maxPitch = THREE.MathUtils.degToRad(45);
 
 // Куда смотрит прицел; камера плавно догоняет его в animate(),
 // чтобы дрожание датчика не трясло картинку
